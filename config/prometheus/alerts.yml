@@ -1,0 +1,37 @@
+# Alertas simples da stack n8n. Os nomes das métricas vêm do n8n com o
+# prefixo padrão "n8n_"; as de fila só existem no n8n-main
+# (N8N_METRICS_INCLUDE_QUEUE_METRICS=true).
+groups:
+  - name: n8n
+    rules:
+      - alert: N8nWorkerFora
+        expr: up{job="n8n-worker"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Worker n8n fora do ar ({{ $labels.instance }})"
+          description: "O Prometheus não consegue coletar métricas de {{ $labels.instance }} há mais de 2 minutos."
+
+      - alert: N8nProcessoFora
+        expr: up{job=~"n8n-main|n8n-webhook"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Processo {{ $labels.job }} fora do ar"
+          description: "Sem o n8n-webhook nenhum evento entra; sem o n8n-main não há UI, agendamentos nem métricas de fila."
+
+      # Fila parada: há jobs esperando, mas nenhum foi concluído ou falhou em
+      # 10 minutos. Normalmente significa todos os workers travados ou fora.
+      - alert: N8nFilaParada
+        expr: |
+          n8n_scaling_mode_queue_jobs_waiting > 0
+          and on()
+          (increase(n8n_scaling_mode_queue_jobs_completed[10m]) + increase(n8n_scaling_mode_queue_jobs_failed[10m])) == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Fila do n8n parada"
+          description: "{{ $value }} job(s) aguardando e nenhum processado nos últimos 10 minutos."

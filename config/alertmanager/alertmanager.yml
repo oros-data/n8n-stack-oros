@@ -1,0 +1,14 @@
+# AlertManager: recebe os alertas do Prometheus.
+# O receptor "padrao" não envia nada para fora: os alertas aparecem na UI
+# (http://127.0.0.1:9093). Para receber por e-mail, Slack, Telegram etc.,
+# acrescente a integração no receptor (veja o README). Não coloque tokens ou
+# senhas neste arquivo no repositório.
+route:
+  receiver: padrao
+  group_by: ["alertname", "instance"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: padrao

@@ -1,0 +1,322 @@
+# Stack n8n em modo fila (queue mode) - material de ensino Oros.
+#
+# Desenho (detalhes no README.md):
+#   cloudflared ──> n8n-webhook ──> fila (Redis) ──> n8n-worker-1 / n8n-worker-2
+#                                                     │
+#   n8n-main (UI + agendamento, só em 127.0.0.1) ─────┴──> Postgres
+#   Prometheus ──> Grafana / AlertManager (só em 127.0.0.1)
+#
+# Todas as variáveis vêm do arquivo .env (copie de .env.example).
+# Dimensionado para uma VM de 2 CPUs e 4 GB: a soma dos limites de memória
+# abaixo é ~3,3 GB; o consumo real em repouso fica bem abaixo disso.
+
+name: n8n-stack
+
+# ---------------------------------------------------------------------------
+# Blocos reutilizáveis (âncoras YAML). Tudo que começa com "x-" é ignorado
+# pelo Compose como serviço; serve só para não repetir configuração.
+# ---------------------------------------------------------------------------
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+# Mesma imagem e mesma versão em TODOS os processos n8n (main, webhook, workers).
+x-n8n-image: &n8n-image n8nio/n8n:2.44.7
+
+# Variáveis comuns a todos os processos n8n.
+x-n8n-env: &n8n-env
+  # Modo fila: execuções viram jobs no Redis e os workers as executam.
+  EXECUTIONS_MODE: queue
+  # A MESMA chave em todos os contêineres; sem ela as credenciais não abrem.
+  N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?defina N8N_ENCRYPTION_KEY no .env}
+
+  # Banco de dados
+  DB_TYPE: postgresdb
+  DB_POSTGRESDB_HOST: postgres
+  DB_POSTGRESDB_PORT: 5432
+  DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
+  DB_POSTGRESDB_USER: ${POSTGRES_USER:?defina POSTGRES_USER no .env}
+  DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+  DB_POSTGRESDB_POOL_SIZE: ${DB_POSTGRESDB_POOL_SIZE:-4}
+
+  # Fila (Redis)
+  QUEUE_BULL_REDIS_HOST: redis
+  QUEUE_BULL_REDIS_PORT: 6379
+  QUEUE_BULL_REDIS_PASSWORD: ${REDIS_PASSWORD:?defina REDIS_PASSWORD no .env}
+
+  # Endereço público (o mesmo hostname que o cloudflared publica)
+  N8N_HOST: ${N8N_HOST:?defina N8N_HOST no .env}
+  N8N_PROTOCOL: https
+  WEBHOOK_URL: https://${N8N_HOST}/
+
+  # Dados binários no Postgres: em modo fila os processos não compartilham disco.
+  N8N_DEFAULT_BINARY_DATA_MODE: database
+
+  # Limpeza automática do histórico de execuções
+  EXECUTIONS_DATA_PRUNE: "true"
+  EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE:-168}
+  EXECUTIONS_DATA_PRUNE_MAX_COUNT: ${EXECUTIONS_DATA_PRUNE_MAX_COUNT:-50000}
+
+  # Métricas Prometheus em /metrics
+  N8N_METRICS: "true"
+
+  # Task runner (nó Code) dentro do próprio contêiner, com heap limitado
+  N8N_RUNNERS_MODE: internal
+  N8N_RUNNERS_MAX_OLD_SPACE_SIZE: ${N8N_RUNNERS_MAX_OLD_SPACE_SIZE:-128}
+
+  N8N_DIAGNOSTICS_ENABLED: "false"
+  N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+  GENERIC_TIMEZONE: ${TIMEZONE:-America/Sao_Paulo}
+  TZ: ${TIMEZONE:-America/Sao_Paulo}
+
+# Partes comuns de todo serviço n8n.
+x-n8n-service: &n8n-service
+  image: *n8n-image
+  restart: unless-stopped
+  logging: *logging
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  healthcheck:
+    # /healthz/readiness só responde 200 quando o processo alcança banco e fila.
+    test: ["CMD-SHELL", "wget -q --spider http://localhost:5678/healthz/readiness || exit 1"]
+    interval: 10s
+    timeout: 5s
+    retries: 10
+    start_period: 60s
+
+services:
+  # -------------------------------------------------------------------------
+  # Dados
+  # -------------------------------------------------------------------------
+  postgres:
+    image: postgres:16.10-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 384m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # Ajustes modestos para caber no limite de memória.
+    command:
+      - postgres
+      - -c
+      - shared_buffers=96MB
+      - -c
+      - max_connections=50
+      - -c
+      - work_mem=4MB
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # Redis aqui é a FILA de trabalho, não um cache: jobs não podem ser
+  # descartados. Por isso: AOF ligado (persistência) e "noeviction".
+  redis:
+    image: redis:7.4.6-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 160m
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      # Usado pelo redis-cli do healthcheck sem expor a senha na linha de comando.
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    command:
+      - sh
+      - -c
+      - >-
+        exec redis-server
+        --appendonly yes
+        --appendfsync everysec
+        --maxmemory 96mb
+        --maxmemory-policy noeviction
+        --requirepass "$$REDIS_PASSWORD"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  # -------------------------------------------------------------------------
+  # n8n
+  # -------------------------------------------------------------------------
+
+  # UI, API e agendamento (Schedule Trigger etc.). NÃO recebe webhooks de
+  # produção e NÃO é publicado: só em 127.0.0.1 (acesse por túnel SSH).
+  n8n-main:
+    <<: *n8n-service
+    mem_limit: 576m
+    stop_grace_period: 45s
+    environment:
+      <<: *n8n-env
+      NODE_OPTIONS: --max-old-space-size=384
+      # Webhooks de produção ficam só no n8n-webhook.
+      N8N_DISABLE_PRODUCTION_MAIN_PROCESS: "true"
+      # Execuções manuais (botão "Execute" na UI) também vão para os workers.
+      OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
+      # Métricas da fila (jobs aguardando/ativos/concluídos/falhos) saem do main.
+      N8N_METRICS_INCLUDE_QUEUE_METRICS: "true"
+    ports:
+      - "127.0.0.1:${N8N_UI_PORT:-5678}:5678"
+    volumes:
+      - n8n_main_data:/home/node/.n8n
+
+  # Processo dedicado a receber webhooks: único caminho de entrada de eventos.
+  # Ele só enfileira; quem executa são os workers.
+  n8n-webhook:
+    <<: *n8n-service
+    command: webhook
+    # Em repouso já usa ~240 MB (medido na VM); 448 MB dá folga para picos.
+    mem_limit: 448m
+    stop_grace_period: 45s
+    environment:
+      <<: *n8n-env
+      NODE_OPTIONS: --max-old-space-size=256
+      # Atrás do cloudflared: confia em 1 proxy para obter o IP real.
+      N8N_PROXY_HOPS: 1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # O main roda as migrações do banco; os demais esperam ele ficar pronto.
+      n8n-main:
+        condition: service_healthy
+
+  n8n-worker-1: &n8n-worker
+    <<: *n8n-service
+    command: worker --concurrency=${N8N_WORKER_CONCURRENCY:-5}
+    mem_limit: 640m
+    # Maior que N8N_GRACEFUL_SHUTDOWN_TIMEOUT: o worker termina os jobs antes do SIGKILL.
+    stop_grace_period: 90s
+    environment:
+      <<: *n8n-env
+      NODE_OPTIONS: --max-old-space-size=384
+      # Liga o servidor HTTP do worker (/healthz e /metrics na porta 5678).
+      QUEUE_HEALTH_CHECK_ACTIVE: "true"
+      N8N_GRACEFUL_SHUTDOWN_TIMEOUT: 60
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      n8n-main:
+        condition: service_healthy
+
+  n8n-worker-2:
+    <<: *n8n-worker
+
+  # Túnel Cloudflare: publica APENAS o n8n-webhook. Fica no profile "tunnel"
+  # porque precisa de um token real: suba com
+  #   docker compose --profile tunnel up -d
+  # As regras de rota (só /webhook/*) ficam no painel da Cloudflare; veja
+  # docs/cloudflared.md.
+  cloudflared:
+    image: cloudflare/cloudflared:2025.8.1
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 64m
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      n8n-webhook:
+        condition: service_healthy
+
+  # -------------------------------------------------------------------------
+  # Observabilidade (tudo só em 127.0.0.1)
+  # -------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION:-15d}
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./config/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      alertmanager:
+        condition: service_healthy
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 64m
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./config/alertmanager:/etc/alertmanager:ro
+      - alertmanager_data:/alertmanager
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9093/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 192m
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?defina GRAFANA_ADMIN_PASSWORD no .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./config/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  redis_data:
+  n8n_main_data:
+  prometheus_data:
+  alertmanager_data:
+  grafana_data:
