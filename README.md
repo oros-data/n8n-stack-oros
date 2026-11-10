@@ -151,14 +151,15 @@ um workflow pesado falhe com erro de memória antes de o kernel matar o contêin
 | postgres | 384 MB |
 | redis | 160 MB (fila até 96 MB) |
 | n8n-main | 576 MB |
-| n8n-webhook | 384 MB |
+| n8n-webhook | 448 MB |
 | n8n-worker-1 / n8n-worker-2 | 640 MB cada |
 | prometheus | 256 MB |
 | grafana | 192 MB |
 | alertmanager / cloudflared | 64 MB cada |
 | **Total dos limites** | **~3,3 GB** |
 
-Os limites são tetos: em uso normal a stack consome bem menos. Mesmo assim, a
+Os limites são tetos: em uso normal a stack consome bem menos (medido na VM,
+em repouso, com 2 workers: ~1,4 GB no total). Mesmo assim, a
 VM tem pouca folga para o sistema operacional; evite rodar outras coisas nela.
 
 ## Como dimensionar

@@ -180,7 +180,8 @@ services:
   n8n-webhook:
     <<: *n8n-service
     command: webhook
-    mem_limit: 384m
+    # Em repouso já usa ~240 MB (medido na VM); 448 MB dá folga para picos.
+    mem_limit: 448m
     stop_grace_period: 45s
     environment:
       <<: *n8n-env
