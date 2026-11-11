@@ -8,7 +8,8 @@
 #
 # Todas as variáveis vêm do arquivo .env (copie de .env.example).
 # Dimensionado para uma VM de 2 CPUs e 4 GB: a soma dos limites de memória
-# abaixo é ~3,3 GB; o consumo real em repouso fica bem abaixo disso.
+# abaixo é ~3,3 GB (+128 MB com o backup opcional); o consumo real em repouso
+# fica bem abaixo disso.
 
 name: n8n-stack
 
@@ -238,6 +239,46 @@ services:
       n8n-webhook:
         condition: service_healthy
 
+  # Backup do Postgres (OPCIONAL). Fica no profile "backup": sem ele nada
+  # muda na stack. Ligue com COMPOSE_PROFILES=tunnel,backup no .env.
+  # Roda pg_dump no horário de BACKUP_SCHEDULE, guarda os dumps no volume
+  # postgres_backups e, se BACKUP_REMOTE_BUCKET estiver definido, envia por
+  # rclone para um bucket S3 compatível (AWS S3 ou Google Cloud Storage via
+  # interoperabilidade S3/HMAC). Veja a seção "Backup" do README.
+  backup:
+    build: ./backup
+    profiles: ["backup"]
+    restart: unless-stopped
+    init: true
+    logging: *logging
+    mem_limit: 128m
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${TIMEZONE:-America/Sao_Paulo}
+      BACKUP_SCHEDULE: ${BACKUP_SCHEDULE:-0 3 * * *}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+      BACKUP_ON_START: ${BACKUP_ON_START:-false}
+      # Destino remoto: vazio = só backup local.
+      BACKUP_REMOTE_BUCKET: ${BACKUP_REMOTE_BUCKET:-}
+      BACKUP_REMOTE_KEEP_DAYS: ${BACKUP_REMOTE_KEEP_DAYS:-}
+      # Remote "remoto" do rclone, definido só por variáveis (sem arquivo de config).
+      RCLONE_CONFIG_REMOTO_TYPE: s3
+      RCLONE_CONFIG_REMOTO_PROVIDER: ${BACKUP_REMOTE_PROVIDER:-AWS}
+      RCLONE_CONFIG_REMOTO_ENDPOINT: ${BACKUP_REMOTE_ENDPOINT:-}
+      RCLONE_CONFIG_REMOTO_REGION: ${BACKUP_REMOTE_REGION:-}
+      RCLONE_CONFIG_REMOTO_ACCESS_KEY_ID: ${BACKUP_REMOTE_ACCESS_KEY_ID:-}
+      RCLONE_CONFIG_REMOTO_SECRET_ACCESS_KEY: ${BACKUP_REMOTE_SECRET_ACCESS_KEY:-}
+      RCLONE_CONFIG_REMOTO_ENV_AUTH: "false"
+    volumes:
+      - postgres_backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   # -------------------------------------------------------------------------
   # Observabilidade (tudo só em 127.0.0.1)
   # -------------------------------------------------------------------------
@@ -320,3 +361,5 @@ volumes:
   prometheus_data:
   alertmanager_data:
   grafana_data:
+  # Só é criado quando o profile "backup" está ligado.
+  postgres_backups:
