@@ -1,4 +1,3 @@
-# Prometheus: coleta /metrics de cada processo n8n e envia alertas ao AlertManager.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -20,7 +19,6 @@ scrape_configs:
     static_configs:
       - targets: ["n8n-webhook:5678"]
 
-  # Ao adicionar um worker no docker-compose.yml, acrescente-o aqui também.
   - job_name: n8n-worker
     static_configs:
       - targets: ["n8n-worker-1:5678", "n8n-worker-2:5678"]

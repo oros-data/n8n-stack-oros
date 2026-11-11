@@ -1,26 +1,24 @@
 #!/bin/sh
-# Restaura um dump gerado pelo serviço de backup.
-#
-# Uso:
-#   restore <arquivo.dump> <banco-destino> [--substituir]
-#   restore --listar
-#
-#   <arquivo.dump>  nome de um arquivo em /backups (ou caminho absoluto).
-#                   Se não existir localmente e o remoto estiver configurado,
-#                   é baixado de remoto:$BACKUP_REMOTE_BUCKET.
-#   <banco-destino> banco que vai receber os dados. Se não existir, é criado.
-#   --substituir    necessário quando o banco já existe: ele é APAGADO e
-#                   recriado. Pare antes os processos n8n que usam o banco.
-#
-# Exemplos (veja o README):
-#   docker compose run --rm backup restore --listar
-#   docker compose run --rm backup restore n8n-20261111-030000.dump n8n_teste
 set -eu
 
 DIR=/backups
 BUCKET="${BACKUP_REMOTE_BUCKET:-}"
 
-uso() { sed -n '4,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+uso() {
+    cat <<'FIM'
+Uso:
+  restore <arquivo.dump> <banco-destino> [--substituir]
+  restore --listar
+
+  <arquivo.dump>  nome de um arquivo em /backups (ou caminho absoluto).
+                  Se não existir localmente e o remoto estiver configurado,
+                  é baixado de remoto:$BACKUP_REMOTE_BUCKET.
+  <banco-destino> banco que vai receber os dados. Se não existir, é criado.
+  --substituir    necessário quando o banco já existe: ele é APAGADO e
+                  recriado. Pare antes os processos n8n que usam o banco.
+FIM
+    exit 2
+}
 log() { echo "restore: $*"; }
 
 if [ "${1:-}" = "--listar" ]; then
@@ -57,10 +55,8 @@ if [ ! -f "$CAMINHO" ]; then
     fi
 fi
 
-# Valida o dump antes de mexer em qualquer banco.
 pg_restore --list "$CAMINHO" > /dev/null
 
-# Comandos administrativos rodam no banco de manutenção "postgres".
 psql_adm() { psql -X -v ON_ERROR_STOP=1 -d postgres -Atc "$1"; }
 
 EXISTE=$(psql_adm "SELECT 1 FROM pg_database WHERE datname = '$BANCO'")
