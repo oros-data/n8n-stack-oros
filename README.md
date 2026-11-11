@@ -54,3 +54,7 @@ n8n em http://localhost:5678, Grafana em http://localhost:3000.
 - [Backup](docs/backup.md): `pg_dump` agendado opcional (profile `backup`),
   envio para S3/GCS e restauração.
 - [Operação](docs/operacao.md): atualização, alertas, memória e dimensionamento.
+
+## Licença
+
+[MIT](LICENSE).
