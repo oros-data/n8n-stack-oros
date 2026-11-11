@@ -19,7 +19,7 @@ Na aba **Public Hostname** do túnel, crie **uma** rota:
 
 | Campo | Valor |
 |---|---|
-| Subdomain / Domain | o mesmo de `N8N_HOST` (ex.: `n8n.nossodominio.com`) |
+| Subdomain / Domain | o mesmo de `N8N_HOST` (ex.: `n8n.example.com`) |
 | Path | `^/webhook/.*` |
 | Service | `HTTP` → `n8n-webhook:5678` |
 
@@ -42,8 +42,8 @@ docker compose up -d
 docker compose logs -f cloudflared   # espere "Registered tunnel connection"
 ```
 
-Teste: `curl -i https://n8n.nossodominio.com/webhook/<caminho>` deve chegar ao
-workflow ativo, e `https://n8n.nossodominio.com/` deve dar 404.
+Teste: `curl -i https://n8n.example.com/webhook/<caminho>` deve chegar ao
+workflow ativo, e `https://n8n.example.com/` deve dar 404.
 
 O `cloudflared` não tem health check no Compose: a imagem oficial não traz
 `wget`/`curl`. Acompanhe o status do túnel no painel da Cloudflare.
