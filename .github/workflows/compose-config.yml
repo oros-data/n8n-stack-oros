@@ -1,0 +1,29 @@
+name: compose-config
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  config:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: docker compose version
+      - name: Núcleo sozinho
+        run: docker compose -f compose.core.yml config -q
+      - run: cp .env.example .env
+      - name: Sem profile
+        run: COMPOSE_PROFILES= docker compose config -q
+      - name: Profile tunnel
+        run: COMPOSE_PROFILES=tunnel docker compose config -q
+      - name: Profile backup
+        run: COMPOSE_PROFILES=backup docker compose config -q
+      - name: Profiles tunnel e backup
+        run: COMPOSE_PROFILES=tunnel,backup docker compose config -q

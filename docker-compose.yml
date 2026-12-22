@@ -6,61 +6,90 @@ x-logging: &logging
     max-size: 10m
     max-file: "3"
 
-x-n8n-image: &n8n-image n8nio/n8n:2.44.7
-
-x-n8n-env: &n8n-env
-  EXECUTIONS_MODE: queue
-  N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?defina N8N_ENCRYPTION_KEY no .env}
-
-  DB_TYPE: postgresdb
-  DB_POSTGRESDB_HOST: postgres
-  DB_POSTGRESDB_PORT: 5432
+x-teach-env: &teach-env
   DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:?defina POSTGRES_DB no .env}
   DB_POSTGRESDB_USER: ${POSTGRES_USER:?defina POSTGRES_USER no .env}
   DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
-  DB_POSTGRESDB_POOL_SIZE: ${DB_POSTGRESDB_POOL_SIZE:-4}
-
-  QUEUE_BULL_REDIS_HOST: redis
-  QUEUE_BULL_REDIS_PORT: 6379
+  N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?defina N8N_ENCRYPTION_KEY no .env}
   QUEUE_BULL_REDIS_PASSWORD: ${REDIS_PASSWORD:?defina REDIS_PASSWORD no .env}
-
   N8N_HOST: ${N8N_HOST:?defina N8N_HOST no .env}
-  N8N_PROTOCOL: https
-  WEBHOOK_URL: https://${N8N_HOST}/
-
+  DB_POSTGRESDB_HOST: postgres
+  DB_POSTGRESDB_PORT: 5432
   N8N_DEFAULT_BINARY_DATA_MODE: database
-
   EXECUTIONS_DATA_PRUNE: "true"
   EXECUTIONS_DATA_MAX_AGE: ${EXECUTIONS_DATA_MAX_AGE:-168}
   EXECUTIONS_DATA_PRUNE_MAX_COUNT: ${EXECUTIONS_DATA_PRUNE_MAX_COUNT:-50000}
-
-  N8N_METRICS: "true"
-
   N8N_RUNNERS_MODE: internal
   N8N_RUNNERS_MAX_OLD_SPACE_SIZE: ${N8N_RUNNERS_MAX_OLD_SPACE_SIZE:-128}
-
   N8N_DIAGNOSTICS_ENABLED: "false"
   N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
-  GENERIC_TIMEZONE: ${TIMEZONE:-America/Sao_Paulo}
-  TZ: ${TIMEZONE:-America/Sao_Paulo}
 
-x-n8n-service: &n8n-service
-  image: *n8n-image
-  restart: unless-stopped
-  logging: *logging
+x-teach: &teach
   depends_on:
     postgres:
       condition: service_healthy
-    redis:
-      condition: service_healthy
-  healthcheck:
-    test: ["CMD-SHELL", "wget -q --spider http://localhost:5678/healthz/readiness || exit 1"]
-    interval: 10s
-    timeout: 5s
-    retries: 10
-    start_period: 60s
 
 services:
+  n8n-main:
+    <<: *teach
+    extends: {file: compose.core.yml, service: n8n-main}
+    mem_limit: 576m
+    environment:
+      <<: *teach-env
+      NODE_OPTIONS: --max-old-space-size=384
+      N8N_METRICS_INCLUDE_QUEUE_METRICS: "true"
+
+  n8n-webhook:
+    extends: {file: compose.core.yml, service: n8n-webhook}
+    mem_limit: 448m
+    environment:
+      <<: *teach-env
+      NODE_OPTIONS: --max-old-space-size=256
+    depends_on:
+      postgres:
+        condition: service_healthy
+      n8n-main:
+        condition: service_healthy
+
+  n8n-worker-1: &n8n-worker
+    extends: {file: compose.core.yml, service: n8n-worker}
+    command: worker --concurrency=${N8N_WORKER_CONCURRENCY:-5}
+    mem_limit: 640m
+    environment:
+      <<: *teach-env
+      NODE_OPTIONS: --max-old-space-size=384
+    depends_on:
+      postgres:
+        condition: service_healthy
+      n8n-main:
+        condition: service_healthy
+
+  n8n-worker-2:
+    <<: *n8n-worker
+
+  redis:
+    extends: {file: compose.core.yml, service: redis}
+    mem_limit: 160m
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      REDISCLI_AUTH: ${REDIS_PASSWORD}
+    command: !override
+      - sh
+      - -c
+      - >-
+        exec redis-server
+        --appendonly yes
+        --appendfsync everysec
+        --maxmemory 96mb
+        --maxmemory-policy noeviction
+        --requirepass "$$REDIS_PASSWORD"
+    healthcheck: !override
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
   postgres:
     image: postgres:16.10-alpine
     restart: unless-stopped
@@ -86,86 +115,6 @@ services:
       timeout: 5s
       retries: 10
       start_period: 20s
-
-  redis:
-    image: redis:7.4.6-alpine
-    restart: unless-stopped
-    logging: *logging
-    mem_limit: 160m
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
-      REDISCLI_AUTH: ${REDIS_PASSWORD}
-    command:
-      - sh
-      - -c
-      - >-
-        exec redis-server
-        --appendonly yes
-        --appendfsync everysec
-        --maxmemory 96mb
-        --maxmemory-policy noeviction
-        --requirepass "$$REDIS_PASSWORD"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 10s
-
-  n8n-main:
-    <<: *n8n-service
-    mem_limit: 576m
-    stop_grace_period: 45s
-    environment:
-      <<: *n8n-env
-      NODE_OPTIONS: --max-old-space-size=384
-      N8N_DISABLE_PRODUCTION_MAIN_PROCESS: "true"
-      OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
-      N8N_METRICS_INCLUDE_QUEUE_METRICS: "true"
-    ports:
-      - "127.0.0.1:${N8N_UI_PORT:-5678}:5678"
-    volumes:
-      - n8n_main_data:/home/node/.n8n
-
-  n8n-webhook:
-    <<: *n8n-service
-    command: webhook
-    mem_limit: 448m
-    stop_grace_period: 45s
-    environment:
-      <<: *n8n-env
-      NODE_OPTIONS: --max-old-space-size=256
-      N8N_PROXY_HOPS: 1
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      n8n-main:
-        condition: service_healthy
-
-  n8n-worker-1: &n8n-worker
-    <<: *n8n-service
-    command: worker --concurrency=${N8N_WORKER_CONCURRENCY:-5}
-    mem_limit: 640m
-    stop_grace_period: 90s
-    environment:
-      <<: *n8n-env
-      NODE_OPTIONS: --max-old-space-size=384
-      QUEUE_HEALTH_CHECK_ACTIVE: "true"
-      N8N_GRACEFUL_SHUTDOWN_TIMEOUT: 60
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-      n8n-main:
-        condition: service_healthy
-
-  n8n-worker-2:
-    <<: *n8n-worker
 
   cloudflared:
     image: cloudflare/cloudflared:2025.8.1

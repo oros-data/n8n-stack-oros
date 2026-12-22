@@ -2,8 +2,10 @@
 
 ## Atualizar o n8n
 
-Troque a versão em `x-n8n-image` no `docker-compose.yml` (vale para todos os
-processos n8n de uma vez), leia as notas de versão e rode `docker compose up -d`.
+Troque a versão da imagem `n8nio/n8n` no `compose.core.yml` (vale para todos
+os processos n8n de uma vez), leia as notas de versão e rode
+`docker compose up -d`. A imagem do Redis também fica no núcleo; veja
+[docs/nucleo.md](nucleo.md) antes de mudá-la.
 Todas as imagens têm versão fixa; ao atualizar o Postgres, atualize também
 `backup/Dockerfile`.
 
