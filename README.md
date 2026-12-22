@@ -20,6 +20,16 @@ prometheus ──► grafana / alertmanager
 - Prometheus, Grafana e AlertManager também ficam só em `127.0.0.1`.
 - Todos os processos n8n usam a mesma imagem e a mesma `N8N_ENCRYPTION_KEY`.
 
+## Núcleo compartilhado
+
+O `compose.core.yml` é o núcleo: `redis`, `n8n-main`, `n8n-webhook` e um
+modelo `n8n-worker`, com as versões exatas das imagens e só as configurações
+que toda stack em modo fila compartilha. O `docker-compose.yml` estende o
+núcleo serviço a serviço e acrescenta a política desta stack (Postgres,
+retenção, memória, túnel, monitoramento e backup). Outras stacks podem copiar
+o núcleo de uma tag `vX.Y.Z`. O contrato está em
+[docs/nucleo.md](docs/nucleo.md).
+
 ## Início rápido
 
 Pré-requisitos: Docker com Compose, um domínio na Cloudflare e um túnel
@@ -50,6 +60,8 @@ n8n em http://localhost:5678, Grafana em http://localhost:3000.
 
 ## Documentação
 
+- [Núcleo compartilhado](docs/nucleo.md): o que fica no `compose.core.yml` e
+  o que nunca entra nele.
 - [Cloudflare Tunnel](docs/cloudflared.md): expor só `/webhook/*`.
 - [Backup](docs/backup.md): `pg_dump` agendado opcional (profile `backup`),
   envio para S3/GCS e restauração.
